@@ -2,7 +2,7 @@
 
 Run a private desktop synchronisation lab on Ubuntu 24.04 x86-64. QGIS with QFieldSync and QField Desktop use **https://localhost**. The PC needs Internet access for the initial downloads and builds. Ordinary sync stays on the host for self-contained projects.
 
-## Already running the December GeoLab installation?
+## Already running the GeoLab installation?
 
 Clone this repository **beside** the runtime directory. The previous installation uses the same paths and five services. Inspect it first.
 
