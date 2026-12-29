@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+here=$(dirname "$(realpath "$0")")
+base="$HOME/geolab-qfield"
+src="$base/QFieldCloud"
+qfc="$base/qfc"
+die(){ echo "$*" >&2; exit 1; }
+case ${1:-status} in
+  status|start|stop|restart|toggle|logs|install)
+    exec python3 "$here/geolab-toggle.py" "${1:-status}" ;;
+  client|audit) exec "$here/geolab-qfield.sh" "$1" ;;
+  admin) exec "$qfc" exec app python manage.py createsuperuser ;;
+  check)
+    "$here/geolab" status
+    curl --noproxy localhost -fsS --max-time 10 https://localhost/api/v1/status/ |
+      python3 -c 'import json,sys; d=json.load(sys.stdin); print(d); sys.exit(any(d.get(k)!="ok" for k in ("database","storage")))'
+    [[ $("$qfc" ps --status running --services app nginx memcached rustfs worker_wrapper | sort -u | wc -l) == 5 ]] || die "Missing service"
+    exit 0 ;;
+  deploy|prepare|build|init) ;;
+  *) die "Use audit, prepare, build, init, deploy, admin, check, install, client, status, start, stop, restart, toggle or logs" ;;
+esac
+mkdir -p -m 700 "$base"
+cd "$base"
+exec 9>deployment.lock
+flock -n 9 || die "Deployment already running"
+for tool in docker git mkcert python3 openssl curl; do command -v "$tool" >/dev/null || die "Missing $tool"; done
+docker info >/dev/null
+docker compose version
+unset COMPOSE_PROFILES COMPOSE_FILE COMPOSE_PROJECT_NAME GEOLAB_QFC_PASSWORD
+"$here/checkout.sh"
+[[ ! -e "$src/.env" ]] || die "Review existing .env"
+if [[ $1 == prepare || $1 == deploy ]]; then
+  [[ ! -e qfc || -f managed-by-geolab ]] || die "Existing installation. Use status/check. Automatic adoption disabled."
+  python3 - <<'PY'
+import socket
+if {s[4][0] for s in socket.getaddrinfo("qfc-storage.test",8009)}!={"127.0.0.1"}:
+    raise SystemExit("Set qfc-storage.test to 127.0.0.1 in /etc/hosts")
+PY
+  docker network inspect geolab_default >/dev/null
+  if [[ $(docker inspect -f '{{.State.Running}}' geolab_postgis) != true ]]; then docker start geolab_postgis; fi
+  for i in {1..30}; do
+    if docker exec geolab_postgis pg_isready -U gis -d gis; then break; fi
+    sleep 2
+  done
+  docker exec geolab_postgis psql -Xw -U gis -d gis -c 'SELECT current_user'
+  for step in 04 05 06; do python3 "$here/geolab-$step.py"; done
+  touch managed-by-geolab
+  cert="$src/conf/nginx/certs"
+  dh="$src/conf/nginx/dhparams/ssl-dhparams.pem"
+  mkdir -p "$cert" "$(dirname "$dh")" "$src/conf/ca"
+  mkcert -install
+  if [[ ! -e "$cert/localhost.pem" && ! -e "$cert/localhost-key.pem" ]]; then
+    mkcert -cert-file "$cert/localhost.pem" -key-file "$cert/localhost-key.pem" localhost 127.0.0.1 ::1
+  fi
+  openssl verify -verify_hostname localhost -CAfile "$(mkcert -CAROOT)/rootCA.pem" "$cert/localhost.pem"
+  test -s "$cert/localhost-key.pem"
+  if [[ ! -s "$dh" ]]; then
+    openssl dhparam -out "$dh.tmp" 2048
+    mv "$dh.tmp" "$dh"
+  fi
+  [[ $1 != prepare ]] || exit 0
+fi
+[[ -f managed-by-geolab ]] || die "Run prepare on a fresh installation first"
+"$qfc" config -q
+if [[ $1 == build || $1 == deploy ]]; then
+  "$qfc" --progress plain build app worker_wrapper nginx createbuckets qgis3 qgis4
+  [[ $1 != build ]] || exit 0
+fi
+"$qfc" up -d --no-deps --wait --wait-timeout 180 rustfs memcached
+"$qfc" run --rm --no-deps createbuckets
+"$qfc" run --rm --no-deps app python manage.py migrate --noinput
+"$qfc" run --rm --no-deps app python manage.py collectstatic --noinput
+"$here/geolab" start
+"$here/geolab" check
