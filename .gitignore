@@ -1,0 +1,16 @@
+.env*
+*.env
+*.key
+*.pem
+*.crt
+*.log
+*.lock
+*.dump
+*.tar*
+deployment.md
+QFieldCloud/
+__pycache__/
+*.gpkg*
+*.qgz
+*.zip
+DCIM/
